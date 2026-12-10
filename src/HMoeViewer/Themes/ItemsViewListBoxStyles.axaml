@@ -13,6 +13,9 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="2" />
+            <!--  Fluent2 默认 40 的最小高度与 12,0 的内边距会撑高压缩行并压扁历史列表，这里回到接近 Fluent 1 的紧凑尺寸。  -->
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="12,6" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type ListBoxItem}">
@@ -27,14 +30,14 @@
                             <!--  Tint above the content so opaque cards also show the selection.  -->
                             <Border
                                 Name="StateMask"
-                                CornerRadius="{StaticResource ControlCornerRadius}"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
                                 IsHitTestVisible="False"
                                 IsVisible="False" />
                             <Border
                                 Name="SelectionBorder"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="{StaticResource ControlCornerRadius}"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
                                 IsHitTestVisible="False"
                                 IsVisible="False" />
                         </Panel>
@@ -43,7 +46,7 @@
             </Setter>
 
             <Style Selector="^:pointerover /template/ Border#StateMask">
-                <Setter Property="Background" Value="{DynamicResource SystemControlHighlightListLowBrush}" />
+                <Setter Property="Background" Value="{DynamicResource ListBoxItemBackgroundPointerOver}" />
                 <Setter Property="IsVisible" Value="True" />
             </Style>
         </ControlTheme>
@@ -65,11 +68,11 @@
     </Style>
 
     <Style Selector="ListBoxItem.progress-indicator:selected">
-        <Setter Property="BorderBrush" Value="{DynamicResource SystemControlHighlightAccentBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
     </Style>
 
     <Style Selector="ListBoxItem.progress-indicator:selected /template/ Border#StateMask">
-        <Setter Property="Background" Value="{DynamicResource SystemControlHighlightAccentBrush}" />
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
         <Setter Property="IsVisible" Value="True" />
         <Setter Property="Opacity" Value="0.16" />
     </Style>

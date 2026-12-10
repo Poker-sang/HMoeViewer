@@ -1,36 +1,5 @@
 <!--  Copyright (c) Pixeval. Licensed under GPL-3.0.  -->
 <Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Styles.Resources>
-        <ResourceDictionary>
-            <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
-            <ControlTheme
-                x:Key="{x:Type CommandBar}"
-                BasedOn="{StaticResource {x:Type CommandBar}}"
-                TargetType="{x:Type CommandBar}">
-                <Setter Property="Background" Value="Transparent" />
-            </ControlTheme>
-
-            <ControlTheme
-                x:Key="{x:Type CommandBarToggleButton}"
-                BasedOn="{StaticResource {x:Type CommandBarToggleButton}}"
-                TargetType="{x:Type CommandBarToggleButton}">
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
-                <Setter Property="Margin" Value="0,4" />
-            </ControlTheme>
-
-            <ControlTheme
-                x:Key="{x:Type CommandBarButton}"
-                BasedOn="{StaticResource {x:Type CommandBarButton}}"
-                TargetType="{x:Type CommandBarButton}">
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
-                <Setter Property="Margin" Value="0,4" />
-            </ControlTheme>
-
-        </ResourceDictionary>
-    </Styles.Resources>
-
 
     <Style Selector="CommandBarButton[IsCompact=True]">
         <Setter Property="ToolTip.Tip" Value="{Binding $self.Label, x:DataType={x:Type CommandBarButton}}" />
@@ -38,6 +7,27 @@
 
     <Style Selector="CommandBarToggleButton[IsCompact=True]">
         <Setter Property="ToolTip.Tip" Value="{Binding $self.Label, x:DataType={x:Type CommandBarToggleButton}}" />
+    </Style>
+
+    <!--  Fluent2 reserves label space below compact icons and fixes a 68 DIP width for every button, so re-center the icon and size labelled buttons to content.  -->
+    <Style Selector="CommandBarButton[IsCompact=True][IsInOverflow=False], CommandBarToggleButton[IsCompact=True][IsInOverflow=False]">
+        <Setter Property="Width" Value="42" />
+        <Setter Property="Margin" Value="0" />
+        <Style Selector="^ /template/ Grid#LayoutGrid">
+            <Setter Property="MinHeight" Value="{DynamicResource CommandBarThemeCompactHeight}" />
+        </Style>
+        <Style Selector="^ /template/ Border#PART_Border">
+            <Setter Property="Margin" Value="{DynamicResource CommandBarInnerBorderMargin}" />
+        </Style>
+    </Style>
+
+    <Style Selector="CommandBarButton[LabelPosition=Right][IsInOverflow=False], CommandBarToggleButton[LabelPosition=Right][IsInOverflow=False]">
+        <Setter Property="Width" Value="NaN" />
+        <Setter Property="Margin" Value="0" />
+        <Style Selector="^ /template/ StackPanel#PART_LayoutRoot">
+            <Setter Property="Margin" Value="10,0" />
+            <Setter Property="Spacing" Value="6" />
+        </Style>
     </Style>
 
     <Style Selector="CommandBarButton[IsInOverflow=True] /template/ ContentPresenter#PART_IconPresenter">
@@ -50,28 +40,27 @@
         <Setter Property="Height" Value="20" />
     </Style>
 
-    <Style Selector="CommandBarButton:disabled">
-        <Setter Property="Foreground" Value="{DynamicResource ButtonForegroundDisabled}" />
-    </Style>
-
-    <Style Selector="CommandBarToggleButton:disabled">
-        <Setter Property="Foreground" Value="{DynamicResource ToggleButtonForegroundDisabled}" />
-    </Style>
-
-    <!-- 压缩列表的按钮栏与一行下载信息等高。 -->
+    <!--  压缩列表的按钮栏与一行下载信息等高。  -->
     <Style Selector="CommandBar.dense">
         <Setter Property="Height" Value="28" />
         <Setter Property="MinHeight" Value="0" />
         <Setter Property="Padding" Value="0" />
+        <Style Selector="^ /template/ ItemsControl#PART_PrimaryCommands">
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
     </Style>
 
-    <Style Selector="CommandBar.dense CommandBarButton">
+    <Style Selector="CommandBar.dense CommandBarButton[IsCompact=True][IsInOverflow=False]">
+        <Setter Property="Width" Value="28" />
         <Setter Property="Height" Value="28" />
         <Setter Property="MinHeight" Value="0" />
-        <Setter Property="MinWidth" Value="28" />
-        <Setter Property="Padding" Value="4" />
+        <Setter Property="Padding" Value="0" />
         <Setter Property="Margin" Value="0" />
+        <Style Selector="^ /template/ Grid#LayoutGrid">
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+        <Style Selector="^ /template/ Border#PART_Border">
+            <Setter Property="Margin" Value="0" />
+        </Style>
     </Style>
 </Styles>
-
-

@@ -9,7 +9,7 @@
         <x:Double x:Key="SpacingMedium">8</x:Double>
     </Application.Resources>
     <Application.Styles>
-        <FluentTheme />
+        <Fluent2Theme />
         <StyleInclude Source="/Themes/CommandBar.axaml" />
         <StyleInclude Source="/Themes/ItemsViewListBoxStyles.axaml" />
         <smooth:ScrollViewerSmoothTheme />

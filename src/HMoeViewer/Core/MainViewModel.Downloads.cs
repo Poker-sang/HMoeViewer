@@ -25,79 +25,80 @@ public partial class MainViewModel
             return;
         // Bulk sending skips recorded submissions; individual cards still allow resending.
         var items = _allItems.Where(item => item.IsPendingDownloadReview && !item.IsDownloaded).ToArray();
-        var sent = new Dictionary<(string Url, string? Code), ClientDownloadStatus>();
+        var sent = new Dictionary<ClientDownloadRequest, ClientDownloadStatus>();
+        var token = _batchLifetime.Token;
         IsSendingToClient = true;
         Status = "批量发送已排队，等待正文和下载链接获取完成。";
         var gateEntered = false;
         try
         {
-            await _articleBatchGate.WaitAsync();
+            await _articleBatchGate.WaitAsync(token);
             gateEntered = true;
-            await articles.WaitForQueuedCacheAsync();
+            await articles.WaitForQueuedCacheAsync(token);
             for (var index = 0; index < items.Length; ++index)
             {
+                token.ThrowIfCancellationRequested();
                 var item = items[index];
                 // Recheck after waiting: progress can change while background work runs.
-                if (item.IsDownloaded)
+                if (!item.IsPendingDownloadReview || item.IsDownloaded)
                     continue;
                 Status = $"发送到客户端 {index + 1}/{items.Length}：{item.Title}";
-                try
+                if (item.DownloadLinks.Count is 0)
                 {
-                    if (item.DownloadLinks.Count is 0)
+                    try
                     {
-                        var result = await articles.AcceptAsync(batch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri));
-                        if (CurrentBatch == batch && _allItems.Contains(item))
-                            CompleteAcceptance(item, result);
-                        await SendLinksAsync(result.Links);
+                        var result = await articles.AcceptAsync(batch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri), token);
+                        token.ThrowIfCancellationRequested();
+                        item.Acceptance = result;
                     }
-                    else
-                        await SendLinksAsync(item.DownloadLinks);
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    Status = $"#{item.Post.Id}：{ex.Message}";
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Status = $"#{item.Post.Id}：{ex.Message}";
+                        continue;
+                    }
+                    if (item.IsDownloaded)
+                        continue;
                 }
 
-                async Task SendLinksAsync(IReadOnlyList<Link> links)
+                foreach (var link in item.DownloadLinks.Where(link => BaiduClientDownloadService.Supports(link.Url)))
                 {
-                    var supported = links.Where(link => BaiduClientDownloadService.Supports(link.Url)).ToArray();
-                    foreach (var link in supported)
+                    token.ThrowIfCancellationRequested();
+                    if (!item.IsPendingDownloadReview)
+                        break;
+                    var request = new ClientDownloadRequest(link.Url, link.ExtractionCode);
+                    try
                     {
-                        var key = (link.Url, link.ExtractionCode);
-                        if (sent.TryGetValue(key, out var previous))
+                        if (!sent.TryGetValue(request, out var status))
                         {
-                            if (previous is ClientDownloadStatus.Submitted && CurrentBatch == batch)
-                                _ = await MarkDownloadedAsync(item);
-                            continue;
-                        }
-                        try
-                        {
-                            var result = await client.SendAsync(new(link.Url, link.ExtractionCode));
-                            sent[key] = result.Status;
-                            if (result.Status is ClientDownloadStatus.Submitted && CurrentBatch == batch)
-                                _ = await MarkDownloadedAsync(item);
+                            var result = await client.SendAsync(request, token);
+                            token.ThrowIfCancellationRequested();
+                            status = result.Status;
+                            sent.Add(request, status);
                             Status = $"#{item.Post.Id}：{result.Message}";
                         }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            Status = $"#{item.Post.Id}：{ex.Message}";
-                        }
+                        if (status is ClientDownloadStatus.Submitted)
+                            _ = await MarkDownloadedAsync(item);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Status = $"#{item.Post.Id}：{ex.Message}";
                     }
                 }
             }
+            token.ThrowIfCancellationRequested();
             Status = "批量发送已结束。";
         }
         catch (OperationCanceledException)
         {
-            Status = "批量发送已取消。";
+            if (!token.IsCancellationRequested)
+                Status = "批量发送已取消。";
         }
         catch (Exception ex)
         {
-            Status = $"批量发送失败：{ex.Message}";
+            if (!token.IsCancellationRequested)
+                Status = $"批量发送失败：{ex.Message}";
         }
         finally
         {
@@ -109,7 +110,7 @@ public partial class MainViewModel
 
     public async Task SendToClientAsync(Link link, PostItemViewModel? item = null)
     {
-        if (IsSendingToClient)
+        if (IsSendingToClient || item is not null && !_allItems.Contains(item))
             return;
         if (ClientDownloads is null)
         {
@@ -117,22 +118,26 @@ public partial class MainViewModel
             return;
         }
         IsSendingToClient = true;
-        var batch = CurrentBatch;
+        var token = _batchLifetime.Token;
         Status = "正在后台发送到百度网盘客户端。";
         try
         {
-            var result = await ClientDownloads.SendAsync(new(link.Url, link.ExtractionCode));
-            if (result.Status is ClientDownloadStatus.Submitted && CurrentBatch == batch)
-            {
-                var owners = item is not null ? new[] { item } : _allItems.Where(candidate => candidate.DownloadLinks.Contains(link)).ToArray();
-                foreach (var owner in owners)
-                    _ = await MarkDownloadedAsync(owner);
-            }
+            var result = await ClientDownloads.SendAsync(new(link.Url, link.ExtractionCode), token);
+            if (token.IsCancellationRequested)
+                return;
             Status = result.Message;
+            if (result.Status is not ClientDownloadStatus.Submitted)
+                return;
+            if (item is not null)
+                _ = await MarkDownloadedAsync(item);
+            else
+                foreach (var owner in _allItems.Where(candidate => candidate.DownloadLinks.Contains(link)))
+                    _ = await MarkDownloadedAsync(owner);
         }
         catch (Exception ex)
         {
-            Status = $"发送到客户端失败：{ex.Message}";
+            if (!token.IsCancellationRequested)
+                Status = $"发送到客户端失败：{ex.Message}";
         }
         finally
         {

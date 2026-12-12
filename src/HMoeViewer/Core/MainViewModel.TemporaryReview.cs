@@ -36,12 +36,12 @@ public partial class MainViewModel
     {
         if (Articles is null || CurrentBatch is not { } batch)
             throw new InvalidOperationException("正文服务尚未就绪。");
-        if (!await MarkDetailAcceptedAsync(item))
+        if (!await MarkDetailAcceptedAsync(item) || !_allItems.Contains(item))
             return false;
         if (item.Acceptance is null)
         {
             Status = $"#{item.Post.Id} 已接受，下载链接已加入后台队列。";
-            QueueDownloadCollection(batch, item);
+            _ = QueueDownloadCollectionAsync(batch, item);
         }
         return true;
     }
@@ -53,26 +53,11 @@ public partial class MainViewModel
 
     public Task<bool> MarkDownloadedAsync(PostItemViewModel item) => SetReviewStageAsync(item, TemporaryReviewStage.Downloaded);
 
-    private async Task<bool> SetReviewStageAsync(PostItemViewModel item, TemporaryReviewStage stage, bool restoreSelection = false)
+    private Task<bool> SetReviewStageAsync(PostItemViewModel item, TemporaryReviewStage stage, bool restoreSelection = false)
     {
         if (!_allItems.Contains(item))
-            return false;
+            return Task.FromResult(false);
         // Each stage is independent; completing one must preserve the other acceptance.
-        if ((item.ReviewStage & stage) == stage)
-            return await FlushHistoryAsync();
-        // Selection restoration and temporary acceptance form one Ctrl+Z operation.
-        _isApplyingState = true;
-        try
-        {
-            if (restoreSelection)
-                item.State = PostSelectionState.Selected;
-            item.ReviewStage |= stage;
-        }
-        finally
-        {
-            _isApplyingState = false;
-        }
-        await HandleItemChangeAsync(item, resetReviewOnReselect: false);
-        return await FlushHistoryAsync();
+        return ApplyStateAsync(item, restoreSelection ? PostSelectionState.Selected : item.State, item.ReviewStage | stage);
     }
 }

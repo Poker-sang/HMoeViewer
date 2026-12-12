@@ -6,19 +6,21 @@ using HMoeData.Models;
 namespace HMoeViewer.Core;
 
 /// <summary>撤回或恢复记录的显示项及单条操作命令；执行时校验当前状态，不向永久数据库添加字段。</summary>
-public sealed class UndoHistoryEntry(SelectionChange change, string title, Action replay, bool isRedo = false)
+public sealed class UndoHistoryEntry(SelectionChange change, string title, Action<UndoHistoryEntry> replay, bool isRedo = false)
 {
-    public IRelayCommand ReplayCommand { get; } = new RelayCommand(replay);
+    internal SelectionChange Change { get; } = change;
+
+    public IRelayCommand ReplayCommand => field ??= new RelayCommand(() => replay(this));
 
     public bool IsRedo => isRedo;
 
     public string ActionLabel => isRedo ? "恢复此条" : "撤回此条";
 
-    public int PostId => change.PostId;
+    public int PostId => Change.PostId;
 
     public string Title { get; } = title;
 
-    public string TimeText => change.ChangedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+    public string TimeText => Change.ChangedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
 
     public string Description { get; } = Describe(isRedo ? change with
     {

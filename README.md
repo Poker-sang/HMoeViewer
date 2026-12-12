@@ -1,6 +1,8 @@
 # HMoeViewer
 
-Avalonia 12.1.3 桌面应用，运行于 .NET 10。
+使用 Fluent 2 主题的 Avalonia 12.2.0 桌面应用，运行于 .NET 10。
+
+在仓库根目录运行 `dotnet run --file tests/ViewerRegression.cs` 可检查选择历史、异步加载与发送流程。用例使用内存数据和模拟服务，不启动浏览器或访问真实数据库。
 
 使用 Windows x64 的 Native AOT 配置发布（需要 Visual Studio 的 C++ 桌面开发工具）：
 

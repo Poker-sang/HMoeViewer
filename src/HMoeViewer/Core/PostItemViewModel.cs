@@ -18,15 +18,13 @@ public sealed partial class PostItemViewModel(HMoeData.Models.Post post) : Obser
     [NotifyPropertyChangedFor(nameof(IsPendingDetailReview), nameof(IsPendingDownloadReview), nameof(IsViewed), nameof(IsDownloaded))]
     public partial TemporaryReviewStage ReviewStage { get; set; }
 
-    public bool IsPendingDetailReview => IsSelected
-        && (ReviewStage & TemporaryReviewStage.DetailAccepted) is TemporaryReviewStage.None;
+    public bool IsPendingDetailReview => IsSelected && !ReviewStage.Has(TemporaryReviewStage.DetailAccepted);
 
-    public bool IsPendingDownloadReview => IsSelected
-        && (ReviewStage & TemporaryReviewStage.DownloadAccepted) is TemporaryReviewStage.None;
+    public bool IsPendingDownloadReview => IsSelected && !ReviewStage.Has(TemporaryReviewStage.DownloadAccepted);
 
-    public bool IsViewed => (ReviewStage & TemporaryReviewStage.Viewed) is not TemporaryReviewStage.None;
+    public bool IsViewed => ReviewStage.Has(TemporaryReviewStage.Viewed);
 
-    public bool IsDownloaded => (ReviewStage & TemporaryReviewStage.Downloaded) is not TemporaryReviewStage.None;
+    public bool IsDownloaded => ReviewStage.Has(TemporaryReviewStage.Downloaded);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAccepted), nameof(DownloadLinks), nameof(CacheState), nameof(CacheStatusText))]

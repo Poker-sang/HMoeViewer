@@ -34,7 +34,7 @@ public partial class MainViewModel
 
     public bool IsDownloadListLayout => IsDownload && DownloadLayout is not DownloadLayoutMode.Cards;
 
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(CacheAllArticlesCommand)), NotifyCanExecuteChangedFor(nameof(FetchAllDownloadsCommand))]
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(CacheAllArticlesCommand), nameof(FetchAllDownloadsCommand))]
     public partial bool IsBulkBusy { get; set; }
 
     private bool CanCacheAllArticles() => !IsBulkBusy && IsDetail && Articles is not null && CurrentBatch is not null;
@@ -51,6 +51,7 @@ public partial class MainViewModel
     {
         if (IsBulkBusy || Articles is null || CurrentBatch is not { } batch)
             return;
+        var token = _batchLifetime.Token;
         var items = _allItems.Where(item => downloads ? item.IsPendingDownloadReview : item.IsPendingDetailReview).ToArray();
         var succeeded = 0;
         var failed = 0;
@@ -59,10 +60,11 @@ public partial class MainViewModel
         var gateEntered = false;
         try
         {
-            await _articleBatchGate.WaitAsync();
+            await _articleBatchGate.WaitAsync(token);
             gateEntered = true;
             for (var index = 0; index < items.Length; ++index)
             {
+                token.ThrowIfCancellationRequested();
                 var item = items[index];
                 Status = $"{(downloads ? "获取下载链接" : "缓存正文")} {index + 1}/{items.Length}：{item.Title}";
                 try
@@ -70,33 +72,35 @@ public partial class MainViewModel
                     var post = new Post(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri);
                     if (downloads)
                     {
-                        var result = await Articles.AcceptAsync(batch, post);
-                        if (CurrentBatch == batch && _allItems.Contains(item))
-                            CompleteAcceptance(item, result);
+                        var result = await Articles.AcceptAsync(batch, post, token);
+                        token.ThrowIfCancellationRequested();
+                        item.Acceptance = result;
                     }
                     else
                     {
-                        var article = await Articles.GetArticleAsync(batch, post);
+                        var article = await Articles.GetArticleAsync(batch, post, token);
+                        token.ThrowIfCancellationRequested();
                         item.HasCachedBody = true;
-                        var errors = await article.ImagesReady;
+                        var errors = await article.ImagesReady.WaitAsync(token);
                         if (errors.Any(error => error is not null))
                             throw new InvalidOperationException("部分图片加载失败，正文已缓存，可再次点击重试。");
                     }
                     ++succeeded;
                 }
-                catch (OperationCanceledException)
-                {
-                    Status = "批量操作已取消。";
-                    return;
-                }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     ++failed;
                     lastError = $"#{item.Post.Id}：{ex.Message}";
                 }
             }
+            token.ThrowIfCancellationRequested();
             Status = $"{(downloads ? "获取下载链接" : "缓存正文")}完成：成功 {succeeded}，失败 {failed}。"
                 + (lastError is null ? "" : $" 最近错误：{lastError}");
+        }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+                Status = "批量操作已取消。";
         }
         finally
         {
@@ -106,38 +110,27 @@ public partial class MainViewModel
         }
     }
 
-    private void QueueDownloadCollection(SelectionBatch batch, PostItemViewModel item)
+    private async Task QueueDownloadCollectionAsync(SelectionBatch batch, PostItemViewModel item)
     {
         if (Articles is not { } articles)
             return;
-        _ = CollectAsync();
-
-        async Task CollectAsync()
+        var token = _batchLifetime.Token;
+        try
         {
-            try
-            {
-                var result = await articles.QueueAcceptanceAsync(batch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri));
-                if (CurrentBatch == batch && _allItems.Contains(item))
-                {
-                    CompleteAcceptance(item, result);
-                    Status = result.Links.Count > 0 ? $"#{item.Post.Id} 下载链接已缓存。" : $"#{item.Post.Id} 未找到下载链接，可在下载筛选中重试。";
-                }
-            }
-            catch (Exception ex)
-            {
-                if (CurrentBatch == batch && _allItems.Contains(item))
-                    Status = $"#{item.Post.Id} 后台获取下载链接失败，可重试：{ex.Message}";
-            }
+            var result = await articles.QueueAcceptanceAsync(batch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri), token);
+            if (token.IsCancellationRequested)
+                return;
+            item.Acceptance = result;
+            Status = result.Links.Count > 0 ? $"#{item.Post.Id} 下载链接已缓存。" : $"#{item.Post.Id} 未找到下载链接，可在下载筛选中重试。";
+        }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested)
+                Status = $"#{item.Post.Id} 后台获取下载链接失败，可重试：{ex.Message}";
         }
     }
 
     public SelectionBatch? CurrentBatch { get; private set; }
 
     public IArticleReviewService? Articles { get; }
-
-    public void CompleteAcceptance(PostItemViewModel item, PostResult result)
-    {
-        item.Acceptance = result;
-        RefreshFilter();
-    }
 }

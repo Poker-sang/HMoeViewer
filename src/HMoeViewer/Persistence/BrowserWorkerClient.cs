@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -31,36 +30,43 @@ public sealed class BrowserWorkerClient : IAsyncDisposable
 
     public event Action<SelectionBatch, int>? BodyCached;
 
-    public async Task<BrowserWorkerResponse> InvokeAsync(BrowserWorkerRequest request, CancellationToken token = default)
+    public Task<BrowserWorkerResponse> InvokeAsync(BrowserWorkerRequest request, CancellationToken token = default) =>
+        InvokeAsync(request, new Pending(), token);
+
+    private async Task<BrowserWorkerResponse> InvokeAsync(BrowserWorkerRequest request, Pending pending, CancellationToken token)
     {
-        var pending = new Pending();
+        token.ThrowIfCancellationRequested();
         if (!_pending.TryAdd(request.Id, pending))
             throw new InvalidOperationException("浏览器操作编号重复。");
+        var sent = false;
         try
         {
             await SendAsync(request, token).ConfigureAwait(false);
+            sent = true;
             return await pending.Ready.Task.WaitAsync(token).ConfigureAwait(false);
         }
         catch
         {
-            _ = _articleImages.TryRemove(request.Id, out _);
-            if (_pending.TryRemove(request.Id, out var abandoned))
-                CompleteImages(abandoned, "图片加载已取消。");
-            if (token.IsCancellationRequested)
-                _ = CancelAsync(request.Id);
+            if (_pending.TryRemove(new(request.Id, pending)))
+            {
+                CompleteImages(pending, "图片加载已取消。");
+                if (sent && token.IsCancellationRequested)
+                    _ = CancelAsync(request.Id);
+            }
             throw;
         }
     }
 
     public async Task<CachedArticle> GetArticleAsync(BrowserWorkerRequest request, CancellationToken token)
     {
-        var response = await InvokeAsync(request, token).ConfigureAwait(false);
-        // The reader creates the task map before publishing the article header.
-        var images = _articleImages.TryRemove(request.Id, out var tasks) ? tasks : new Dictionary<string, Task<string?>>();
-        return new(response.Html!, response.Directory!) { ImageLoads = images };
+        var pending = new Pending();
+        var response = await InvokeAsync(request, pending, token).ConfigureAwait(false);
+        // The reader registers every image before publishing the header, even if "done" follows immediately.
+        return new(response.Html!, response.Directory!)
+        {
+            ImageLoads = pending.Images.ToDictionary(pair => pair.Key, pair => pair.Value.Task)
+        };
     }
-
-    private readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, Task<string?>>> _articleImages = new();
 
     private async Task CancelAsync(string id)
     {
@@ -81,10 +87,12 @@ public sealed class BrowserWorkerClient : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_process is null)
                 Start();
-            if (_process!.HasExited)
+            if (_process!.HasExited || _reader is { IsCompleted: true })
                 throw new InvalidOperationException("浏览器辅助进程已退出，请重新打开 Viewer 后重试。");
-            await _process!.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, BrowserWorkerJsonContext.Default.BrowserWorkerRequest).AsMemory(), token).ConfigureAwait(false);
-            await _process.StandardInput.FlushAsync(token).ConfigureAwait(false);
+            // Cancel between messages, never halfway through a JSON line on the shared pipe.
+            token.ThrowIfCancellationRequested();
+            await _process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, BrowserWorkerJsonContext.Default.BrowserWorkerRequest)).ConfigureAwait(false);
+            await _process.StandardInput.FlushAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -101,9 +109,14 @@ public sealed class BrowserWorkerClient : IAsyncDisposable
         {
             StartInfo = new(executable)
             {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false)
             }
         };
         try
@@ -141,7 +154,6 @@ public sealed class BrowserWorkerClient : IAsyncDisposable
                     case "article":
                         foreach (var path in response.Images ?? [])
                             _ = pending.Images.TryAdd(path, new(TaskCreationOptions.RunContinuationsAsynchronously));
-                        _articleImages[response.Id] = pending.Images.ToDictionary(pair => pair.Key, pair => pair.Value.Task);
                         _ = pending.Ready.TrySetResult(response);
                         break;
                     case "image":

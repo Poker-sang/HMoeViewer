@@ -58,7 +58,7 @@ public partial class ArticleReviewViewModel : ObservableObject, IDisposable
 
     internal Task<bool> MarkViewedAsync(PostItemViewModel item) => _owner.MarkViewedAsync(item);
 
-    private bool CanLoad() => !IsBusy && Current is not null;
+    private bool CanLoad() => !_closed.IsCancellationRequested && !IsBusy && Current is not null;
 
     private bool CanReview() => IsDetailReview && CanLoad();
 
@@ -80,6 +80,8 @@ public partial class ArticleReviewViewModel : ObservableObject, IDisposable
         try
         {
             var article = await _service.GetArticleAsync(_batch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri), _closed.Token);
+            if (_closed.IsCancellationRequested)
+                return;
             Article = article;
             item.HasCachedBody = true;
             Html = article.Html;
@@ -142,7 +144,7 @@ public partial class ArticleReviewViewModel : ObservableObject, IDisposable
         {
             IsBusy = false;
         }
-        if (accepted)
+        if (accepted && !_closed.IsCancellationRequested)
             await NextAsync();
     }
 
@@ -167,7 +169,7 @@ public partial class ArticleReviewViewModel : ObservableObject, IDisposable
         AcceptCommand.NotifyCanExecuteChanged();
         RejectCommand.NotifyCanExecuteChanged();
         LoadCommand.NotifyCanExecuteChanged();
-        if (Current is not null && !_closed.IsCancellationRequested)
+        if (Current is not null)
             await LoadAsync();
         else
         {
@@ -178,7 +180,10 @@ public partial class ArticleReviewViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (_closed.IsCancellationRequested)
+            return;
         _closed.Cancel();
+        _closed.Dispose();
         GC.SuppressFinalize(this);
     }
 }

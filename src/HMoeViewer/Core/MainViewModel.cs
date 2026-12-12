@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -17,6 +18,7 @@ namespace HMoeViewer.Core;
 public partial class MainViewModel(IPostRepository repository, ISelectionHistoryStore history) : ObservableObject
 {
     private List<PostItemViewModel> _allItems = [];
+    private CancellationTokenSource _batchLifetime = new();
     private string? _loadedPath;
     private Task<bool>? _saveTask;
     private long _revision;
@@ -110,7 +112,7 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
         {
             var path = Path.GetFullPath(DatabasePath);
             // Keep the current batch interactive while asynchronous I/O is in progress.
-            if ((HasChanges || _pendingHistory.Count > 0) && !await SaveAsync())
+            if (CanSave() && !await SaveAsync())
                 return;
             var posts = await repository.LoadLatestAsync(path);
             SelectionBatch? batch = posts.Count is 0 ? null : new(path, posts[0].WriteTime);
@@ -120,8 +122,9 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
                 foreach (var post in posts)
                     acceptances[post.Id] = await Articles.ReadAcceptanceAsync(articleBatch, post.Id);
             // Edits made while loading must be saved before replacing the current batch.
-            if ((HasChanges || _pendingHistory.Count > 0) && !await SaveAsync())
-                return;
+            while (CanSave())
+                if (!await SaveAsync())
+                    return;
             var sameDatabase = string.Equals(path, _loadedPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
                 && CurrentBatch?.WriteTime == batch?.WriteTime;
             var currentSelections = sameDatabase ? _allItems.ToDictionary(i => i.Post.Id, i => i.Post.IsSelected) : null;
@@ -143,6 +146,10 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
                     HasCachedBody = Articles is not null && batch is { } bodyBatch && Articles.IsBodyCached(bodyBatch, p.Id)
                 };
             }).ToList();
+            // Even a refresh of the same batch replaces the items held by queued commands.
+            _batchLifetime.Cancel();
+            _batchLifetime.Dispose();
+            _batchLifetime = new();
             foreach (var item in _allItems)
                 item.PropertyChanged -= OnItemChanged;
             _allItems = items;
@@ -161,9 +168,9 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
             if (!sameDatabase)
             {
                 RestoreUndoHistory(changes);
-                // 已删除表示已进入下载后筛选，优先于详情筛选的取消记录。
+                // 下载进度优先；初筛也能查看正文，不能仅凭已查看标记进入详情筛选。
                 BrowseMode = items.Any(item => item.State is PostSelectionState.Deleted || item.ReviewStage.IsDownloadState) ? BrowseMode.Download
-                    : items.Any(item => item.State is PostSelectionState.Deselected || item.ReviewStage.Has(TemporaryReviewStage.DetailAccepted) /*在初始筛选也可以查看正文，所以不作为条件*/) ? BrowseMode.Detail
+                    : items.Any(item => item.State is PostSelectionState.Deselected || item.ReviewStage.Has(TemporaryReviewStage.DetailAccepted)) ? BrowseMode.Detail
                     : BrowseMode.Brief;
             }
             HasChanges = false;
@@ -179,7 +186,7 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
                 foreach (var item in items.Where(item => item.IsSelected))
                     Articles.QueueCache(cacheBatch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri));
                 foreach (var item in items.Where(item => item is { IsSelected: true, IsAccepted: false }))
-                    QueueDownloadCollection(cacheBatch, item);
+                    _ = QueueDownloadCollectionAsync(cacheBatch, item);
             }
         }
         catch (Exception ex)
@@ -197,8 +204,8 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
     {
         if (_saveTask is { IsCompleted: false })
             return _saveTask;
-        if (!HasChanges || _loadedPath is null)
-            return FlushHistoryAsync();
+        if (!CanSave())
+            return Task.FromResult(true);
         return _saveTask = SavePendingAsync();
     }
 
@@ -207,13 +214,17 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
         IsSaving = true;
         try
         {
-            while (HasChanges)
+            while (CanSave())
             {
+                // Edits can arrive during either write, even when only history was dirty at first.
+                if (_pendingHistory.Count > 0)
+                {
+                    if (!await FlushHistoryAsync())
+                        return false;
+                    continue;
+                }
                 var revision = _revision;
                 var snapshot = _allItems.Select(i => new PostSelection(i.Post.Id, i.State, i.Post.WriteTime)).ToArray();
-                // Persist every transition before updating the crawler's selection column.
-                if (!await FlushHistoryAsync())
-                    return false;
                 await repository.SaveAsync(_loadedPath!, snapshot);
                 HasChanges = _revision != revision;
             }
@@ -232,45 +243,49 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
         }
     }
 
-    private async void OnItemChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnItemChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_isApplyingState || e.PropertyName is not (nameof(PostItemViewModel.State) or nameof(PostItemViewModel.ReviewStage))
             || sender is not PostItemViewModel item)
             return;
-        await HandleItemChangeAsync(item);
+        // Only a manual reselection starts a fresh review. Replays restore the recorded flags.
+        var stage = e.PropertyName is nameof(PostItemViewModel.State) && item.IsSelected
+            ? item.ReviewStage & ~TemporaryReviewStage.BothAccepted : item.ReviewStage;
+        _ = ApplyStateAsync(item, item.State, stage);
     }
 
-    private async Task HandleItemChangeAsync(PostItemViewModel item, bool resetReviewOnReselect = true)
+    private Task<bool> ApplyStateAsync(PostItemViewModel item, PostSelectionState state, TemporaryReviewStage stage,
+        SelectionChange? replay = null)
     {
-        var (state, reviewStage) = _knownStates[item.Post.Id];
-        var stateChanged = state != item.State;
-        if (!stateChanged && reviewStage == item.ReviewStage)
-            return;
-        // Reselecting starts a fresh review; this reset belongs to the same undo operation.
-        if (stateChanged && item.IsSelected && !_isReplayingHistory && resetReviewOnReselect)
+        var (previousState, previousStage) = _knownStates[item.Post.Id];
+        var stateChanged = previousState != state;
+        if (!stateChanged && previousStage == stage && replay is null)
+            return FlushHistoryAsync();
+
+        // Selection and temporary flags form one undoable transition.
+        _isApplyingState = true;
+        try
         {
-            _isApplyingState = true;
-            try
-            {
-                item.ReviewStage &= ~TemporaryReviewStage.BothAccepted;
-            }
-            finally
-            {
-                _isApplyingState = false;
-            }
+            item.State = state;
+            item.ReviewStage = stage;
         }
-        _knownStates[item.Post.Id] = (item.State, item.ReviewStage);
+        finally
+        {
+            _isApplyingState = false;
+        }
+        _knownStates[item.Post.Id] = (state, stage);
         if (stateChanged && item.IsSelected && Articles is not null && CurrentBatch is { } cacheBatch)
             Articles.QueueCache(cacheBatch, new(item.Post.Id, item.Title, item.Post.Url.AbsoluteUri));
-        if (!_isReplayingHistory)
+        var change = replay ?? new SelectionChange(Guid.NewGuid(), item.Post.Id, previousState, state, DateTimeOffset.UtcNow,
+            BeforeReviewStage: previousStage, AfterReviewStage: stage);
+        _pendingHistory.Add(change);
+        if (replay is null)
         {
-            var change = new SelectionChange(Guid.NewGuid(), item.Post.Id, state, item.State, DateTimeOffset.UtcNow,
-                BeforeReviewStage: reviewStage, AfterReviewStage: item.ReviewStage);
-            _pendingHistory.Add(change);
-            ClearRedoHistory();
-            AddUndoChange(change, item.Title);
+            _redoHistory.Clear();
+            _undoHistory.Insert(0, new(change, item.Title, ReplayHistoryChange));
         }
         UndoCommand.NotifyCanExecuteChanged();
+        RedoCommand.NotifyCanExecuteChanged();
         SaveCommand.NotifyCanExecuteChanged();
         if (stateChanged)
         {
@@ -278,11 +293,9 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
             HasChanges = true;
             OnPropertyChanged(nameof(SelectedCount));
         }
-        if (stateChanged && !IsBrief || ((reviewStage ^ item.ReviewStage) & TemporaryReviewStage.BothAccepted) is not TemporaryReviewStage.None)
+        if (stateChanged && !IsBrief || ((previousStage ^ stage) & TemporaryReviewStage.BothAccepted) is not TemporaryReviewStage.None)
             RefreshFilter(clearEmptySearch: true);
-        _ = FlushHistoryAsync();
-        if (stateChanged && AutoSave)
-            _ = await SaveAsync();
+        return stateChanged && AutoSave ? SaveAsync() : FlushHistoryAsync();
     }
 
     [RelayCommand(CanExecute = nameof(CanRemove))]

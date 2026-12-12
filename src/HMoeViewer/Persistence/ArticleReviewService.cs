@@ -14,12 +14,6 @@ using AngleSharp.Html.Parser;
 using HMoeViewer.Core;
 using HMoeViewer.Extraction;
 using Microsoft.Playwright;
-using Extractor = HMoeViewer.Extraction.Extractor;
-using OutputJsonContext = HMoeViewer.Extraction.OutputJsonContext;
-using Post = HMoeViewer.Extraction.Post;
-using QrReader = HMoeViewer.Extraction.QrReader;
-using Resource = HMoeViewer.Extraction.Resource;
-using ResourceFetcher = HMoeViewer.Extraction.ResourceFetcher;
 
 namespace HMoeViewer.Persistence;
 
@@ -81,7 +75,7 @@ public sealed class ArticleReviewService : IArticleReviewService, IAsyncDisposab
                 }
                 finally
                 {
-                    _ = _queued.TryRemove(GetArticleDirectory(batch, post.Id), out _);
+                    _ = _queued.TryRemove(key, out _);
                 }
             });
     }
@@ -109,11 +103,11 @@ public sealed class ArticleReviewService : IArticleReviewService, IAsyncDisposab
                 }
                 finally
                 {
-                    _ = _queuedAcceptances.TryRemove(key, out var removed);
+                    _ = _queuedAcceptances.TryRemove(cacheKey, out _);
                 }
             }))
             {
-                _ = _queuedAcceptances.TryRemove(key, out var removed);
+                _ = _queuedAcceptances.TryRemove(cacheKey, out _);
                 _ = completion.TrySetException(new InvalidOperationException("正文后台队列已关闭。"));
             }
             return completion.Task;
@@ -158,6 +152,7 @@ public sealed class ArticleReviewService : IArticleReviewService, IAsyncDisposab
 
     public async Task<CachedArticle> GetArticleAsync(SelectionBatch batch, Post post, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         _ = Interlocked.Increment(ref _foreground);
         try
         {
@@ -323,7 +318,7 @@ public sealed class ArticleReviewService : IArticleReviewService, IAsyncDisposab
         return playwright.Chromium.LaunchPersistentContextAsync(profile, new() { Channel = "msedge", Headless = true });
     }
 
-    public async Task<Extraction.PostResult> AcceptAsync(SelectionBatch batch, Post post, CancellationToken token = default)
+    public async Task<PostResult> AcceptAsync(SelectionBatch batch, Post post, CancellationToken token = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
         token = linked.Token;
@@ -369,8 +364,12 @@ public sealed class ArticleReviewService : IArticleReviewService, IAsyncDisposab
         }
     }
 
-    public async Task<Extraction.PostResult?> ReadAcceptanceAsync(SelectionBatch batch, int postId, CancellationToken token = default)
+    public Task<PostResult?> ReadAcceptanceAsync(SelectionBatch batch, int postId, CancellationToken token = default) =>
+        ReadCachedAcceptanceAsync(batch, postId, token);
+
+    internal static async Task<PostResult?> ReadCachedAcceptanceAsync(SelectionBatch batch, int postId, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var path = Path.Combine(GetArticleDirectory(batch, postId), "accepted.json");
         if (!File.Exists(path))
             return null;

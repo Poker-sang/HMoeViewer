@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
 
 namespace HMoeViewer.Core;
 
@@ -29,13 +28,11 @@ public enum TemporaryReviewStage
     Downloaded = 8
 }
 
-public static class Ext
+public static class TemporaryReviewStageExtensions
 {
     extension(TemporaryReviewStage stage)
     {
         public bool Has(TemporaryReviewStage flag) => (stage & flag) == flag;
-
-        public bool IsDetailState => stage.Has(TemporaryReviewStage.DetailAccepted) || stage.Has(TemporaryReviewStage.Viewed);
 
         public bool IsDownloadState => stage.Has(TemporaryReviewStage.DownloadAccepted) || stage.Has(TemporaryReviewStage.Downloaded);
     }

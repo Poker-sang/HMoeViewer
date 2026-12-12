@@ -12,13 +12,10 @@ namespace HMoeViewer.Core;
 public partial class MainViewModel
 {
     private readonly Dictionary<int, (PostSelectionState State, TemporaryReviewStage ReviewStage)> _knownStates = [];
-    private readonly List<SelectionChange> _undoChanges = [];
-    private readonly List<SelectionChange> _redoChanges = [];
-    private readonly ObservableCollection<UndoHistoryEntry> _redoHistory = [];
     private readonly List<SelectionChange> _pendingHistory = [];
     private readonly ObservableCollection<UndoHistoryEntry> _undoHistory = [];
+    private readonly ObservableCollection<UndoHistoryEntry> _redoHistory = [];
     private Task<bool>? _historyTask;
-    private bool _isReplayingHistory;
     private bool _isApplyingState;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsBusy))]
@@ -27,28 +24,12 @@ public partial class MainViewModel
     /// <summary>当前批次的撤回记录，最新操作在前；任意一条均可单独撤回，但执行前必须匹配记录的操作后状态。</summary>
     public ReadOnlyObservableCollection<UndoHistoryEntry> UndoHistory => field ??= new(_undoHistory);
 
-    private void AddUndoChange(SelectionChange change, string title)
-    {
-        _undoChanges.Add(change);
-        _undoHistory.Insert(0, CreateHistoryEntry(change, title));
-    }
-
     /// <summary>撤回产生的恢复栈；任意一条均可在状态匹配时恢复，新操作会清空此栈。</summary>
     public ReadOnlyObservableCollection<UndoHistoryEntry> RedoHistory => field ??= new(_redoHistory);
 
-    private void ClearRedoHistory()
-    {
-        _redoChanges.Clear();
-        _redoHistory.Clear();
-        RedoCommand.NotifyCanExecuteChanged();
-    }
+    private bool CanUndo() => _undoHistory.Count > 0;
 
-    private bool CanUndo() => _undoChanges.Count > 0;
-
-    private bool CanRedo() => _redoChanges.Count > 0;
-
-    private UndoHistoryEntry CreateHistoryEntry(SelectionChange change, string title, bool isRedo = false) =>
-        new(change, title, () => ReplayHistoryChange(change, isRedo), isRedo);
+    private bool CanRedo() => _redoHistory.Count > 0;
 
     private static SelectionChange ReverseChange(SelectionChange change) => new(
         Guid.NewGuid(), change.PostId, change.After, change.Before, DateTimeOffset.UtcNow,
@@ -58,27 +39,27 @@ public partial class MainViewModel
     private void Undo()
     {
         if (CanUndo())
-            ReplayHistoryChange(_undoChanges[^1], isRedo: false);
+            ReplayHistoryChange(_undoHistory[0]);
     }
 
     [RelayCommand(CanExecute = nameof(CanRedo))]
     private void Redo()
     {
         if (CanRedo())
-            ReplayHistoryChange(_redoChanges[^1], isRedo: true);
+            ReplayHistoryChange(_redoHistory[0]);
     }
 
-    private void ReplayHistoryChange(SelectionChange original, bool isRedo)
+    private void ReplayHistoryChange(UndoHistoryEntry entry)
     {
-        var stack = isRedo ? _redoChanges : _undoChanges;
-        var entries = isRedo ? _redoHistory : _undoHistory;
-        var index = stack.IndexOf(original);
-        var action = isRedo ? "恢复" : "撤回";
+        var (source, target) = entry.IsRedo ? (_redoHistory, _undoHistory) : (_undoHistory, _redoHistory);
+        var index = source.IndexOf(entry);
+        var action = entry.IsRedo ? "恢复" : "撤回";
         if (index < 0)
         {
             Status = $"无法{action}：该操作已不在当前记录中。";
             return;
         }
+        var original = entry.Change;
         var item = _allItems.FirstOrDefault(item => item.Post.Id == original.PostId);
         if (item is null)
         {
@@ -93,73 +74,43 @@ public partial class MainViewModel
             return;
         }
         var change = ReverseChange(original);
-        entries.RemoveAt(stack.Count - 1 - index);
-        stack.RemoveAt(index);
-        if (isRedo)
-            AddUndoChange(change, item.Title);
-        else
-        {
-            _redoChanges.Add(change);
-            _redoHistory.Insert(0, CreateHistoryEntry(change, item.Title, isRedo: true));
-        }
+        source.RemoveAt(index);
+        target.Insert(0, new(change, item.Title, ReplayHistoryChange, !entry.IsRedo));
         Status = $"已{action} #{original.PostId} 的此条操作。";
-        ApplyHistoryChange(item, change);
-    }
-
-    private void ApplyHistoryChange(PostItemViewModel item, SelectionChange change)
-    {
-        // Both directions are recorded as reversals, so restart can reconstruct both stacks
-        // from the existing temporary history schema without touching the permanent database.
-        _pendingHistory.Add(change);
-        _isReplayingHistory = true;
-        try
-        {
-            _isApplyingState = true;
-            try
-            {
-                item.State = change.After;
-                if (change.AfterReviewStage is { } stage)
-                    item.ReviewStage = stage;
-            }
-            finally
-            {
-                _isApplyingState = false;
-            }
-            _ = HandleItemChangeAsync(item);
-        }
-        finally
-        {
-            _isReplayingHistory = false;
-        }
-        UndoCommand.NotifyCanExecuteChanged();
-        RedoCommand.NotifyCanExecuteChanged();
+        _ = ApplyStateAsync(item, change.After, change.AfterReviewStage ?? item.ReviewStage, change);
     }
 
     private void RestoreUndoHistory(IReadOnlyList<SelectionChange> changes)
     {
-        _undoChanges.Clear();
-        _redoChanges.Clear();
+        // Resolve reversals by operation ID, then display surviving entries in reverse log order.
+        var undo = new HashSet<Guid>();
+        var redo = new HashSet<Guid>();
         foreach (var change in changes)
         {
             if (change.RevertsOperationId is not { } reverted)
             {
-                _undoChanges.Add(change);
-                _redoChanges.Clear();
+                _ = undo.Add(change.OperationId);
+                redo.Clear();
             }
-            else if (_undoChanges.RemoveAll(entry => entry.OperationId == reverted) > 0)
-                _redoChanges.Add(change);
-            else if (_redoChanges.RemoveAll(entry => entry.OperationId == reverted) > 0)
-                _undoChanges.Add(change);
+            else if (undo.Remove(reverted))
+                _ = redo.Add(change.OperationId);
+            else if (redo.Remove(reverted))
+                _ = undo.Add(change.OperationId);
         }
         // Keep mismatched records visible: another per-item reversal may make them applicable again.
         // Every replay validates current state, including after restarting or refreshing crawler data.
         var titles = _allItems.ToDictionary(item => item.Post.Id, item => item.Title);
         _undoHistory.Clear();
-        foreach (var change in _undoChanges.AsEnumerable().Reverse())
-            _undoHistory.Add(CreateHistoryEntry(change, titles.GetValueOrDefault(change.PostId, "作品已不在当前批次")));
         _redoHistory.Clear();
-        foreach (var change in _redoChanges.AsEnumerable().Reverse())
-            _redoHistory.Add(CreateHistoryEntry(change, titles.GetValueOrDefault(change.PostId, "作品已不在当前批次"), isRedo: true));
+        for (var index = changes.Count - 1; index >= 0; --index)
+        {
+            var change = changes[index];
+            var isRedo = redo.Contains(change.OperationId);
+            if (!isRedo && !undo.Contains(change.OperationId))
+                continue;
+            var entries = isRedo ? _redoHistory : _undoHistory;
+            entries.Add(new(change, titles.GetValueOrDefault(change.PostId, "作品已不在当前批次"), ReplayHistoryChange, isRedo));
+        }
         RedoCommand.NotifyCanExecuteChanged();
     }
 

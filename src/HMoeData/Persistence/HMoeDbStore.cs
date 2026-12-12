@@ -57,22 +57,25 @@ public static partial class HMoeDbStore
         using var connection = OpenConnection(databasePath, readOnly: true);
         IReadOnlyList<Post> posts = [];
         // Read all relation tables from one snapshot while the crawler may be writing.
-        connection.RunInTransaction(() => posts = ReadPosts(connection, latestOnly));
+        connection.RunInTransaction(() => posts = ReadPosts(connection, databasePath, latestOnly));
         return posts;
     }
 
-    private static IReadOnlyList<Post> ReadPosts(SQLiteConnection connection, bool latestOnly)
+    private static IReadOnlyList<Post> ReadPosts(SQLiteConnection connection, string databasePath, bool latestOnly)
     {
         var query = connection.Table<PostRow>();
-        if (latestOnly)
+        var session = latestOnly ? ReadSession(connection, databasePath) : null;
+        if (session is not null)
         {
-            var latest = query.OrderByDescending(row => row.WriteTimeUnixTimeSeconds).FirstOrDefault();
-            if (latest is null)
-                return [];
-            var seconds = latest.WriteTimeUnixTimeSeconds;
-            query = query.Where(row => row.WriteTimeUnixTimeSeconds == seconds);
+            var seconds = session.FirstWriteTime.ToUnixTimeSeconds();
+            query = query.Where(row => row.WriteTimeUnixTimeSeconds >= seconds);
         }
         var rows = query.OrderByDescending(row => row.DateUnixTimeSeconds).ToList();
+        if (session is not null)
+        {
+            var firstSeconds = session.FirstWriteTime.ToUnixTimeSeconds();
+            _ = rows.RemoveAll(row => row.WriteTimeUnixTimeSeconds == firstSeconds && Time(row.WriteTime) < session.FirstWriteTime);
+        }
         if (rows.Count is 0)
             return [];
         var postIds = rows.Select(row => row.Id).ToList();

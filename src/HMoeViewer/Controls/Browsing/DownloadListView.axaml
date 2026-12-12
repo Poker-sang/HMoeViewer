@@ -5,8 +5,6 @@
     xmlns:core="using:HMoeViewer.Core"
     xmlns:converters="using:Avalonia.Data.Converters"
     xmlns:ui="using:HMoeViewer.Markup"
-    xmlns:downloads="using:HMoeDownloadLinks"
-    xmlns:local="using:HMoeViewer"
     xmlns:panels="using:HMoeViewer.Controls"
     xmlns:views="using:HMoeViewer.Controls.Browsing"
     x:DataType="core:MainViewModel">
@@ -26,19 +24,24 @@
         x:Name="DownloadScroll"
         HorizontalScrollBarVisibility="Disabled"
         VerticalScrollBarVisibility="Auto">
-        <ItemsControl
-            x:Name="DownloadItems"
-            ItemTemplate="{ui:EitherBinding {Binding $parent[views:DownloadListView].((core:MainViewModel)DataContext).DownloadLayout, Converter={x:Static converters:ObjectConverters.Equal}, ConverterParameter={x:Static core:DownloadLayoutMode.Compact}}, {StaticResource CompactDownloadTemplate}, {StaticResource DefaultDownloadTemplate}}"
-            ItemsSource="{Binding DisplayedItems}">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <panels:VirtualizingStackPanel
-                        Orientation="Vertical"
-                        Spacing="{StaticResource SpacingMedium}"
-                        ViewportOffset="{Binding $parent[ScrollViewer].Offset}"
-                        ViewportSize="{Binding $parent[ScrollViewer].Viewport}" />
-                </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
+        <ItemsControl x:Name="DownloadItems" ItemsSource="{Binding DisplayedGroups}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="core:PostDateGroup">
+                    <StackPanel>
+                        <views:PostDateHeader />
+                        <ItemsControl
+                            ItemTemplate="{ui:EitherBinding {Binding $parent[views:DownloadListView].((core:MainViewModel)DataContext).DownloadLayout, Converter={x:Static converters:ObjectConverters.Equal}, ConverterParameter={x:Static core:DownloadLayoutMode.Compact}}, {StaticResource CompactDownloadTemplate}, {StaticResource DefaultDownloadTemplate}}"
+                            ItemsSource="{Binding Items}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <!-- Each group has its own effective viewport within the shared scroll viewer. -->
+                                    <panels:VirtualizingStackPanel Orientation="Vertical" Spacing="{StaticResource SpacingMedium}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </StackPanel>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
         </ItemsControl>
     </ScrollViewer>
 </UserControl>

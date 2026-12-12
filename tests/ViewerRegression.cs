@@ -3,9 +3,11 @@
 #:property PublishAot=false
 
 using HMoeData.Models;
+using HMoeData.Persistence;
 using HMoeViewer.Core;
 using HMoeViewer.Downloads;
 using HMoeViewer.Extraction;
+using HMoeViewer.Persistence;
 using Post = HMoeData.Models.Post;
 using ArticlePost = HMoeViewer.Extraction.Post;
 
@@ -143,6 +145,65 @@ foreach (var reload in new[] { false, true })
         "One undo restores both selection and temporary flags");
 }
 
+{
+    var directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"dates-{Guid.NewGuid():N}"));
+    var path = Path.Combine(directory.FullName, "current.db");
+    var session = path + ".session.json";
+    var first = new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero);
+    var second = first.AddDays(1);
+    var third = second.AddDays(1);
+    var repository = new SqlitePostRepository();
+    var model = new MainViewModel(repository, new TestStore()) { DatabasePath = path, AutoSave = false };
+    try
+    {
+        HMoeDbStore.SavePosts(path, [TestStore.CreatePost(1)], new(first, false));
+        File.Delete(session);
+        HMoeDbStore.SavePosts(path, [TestStore.CreatePost(2)], new(second, true));
+        HMoeDbStore.SavePosts(path, [TestStore.CreatePost(3)], new(third, true));
+        await model.LoadAsync();
+        Check(File.Exists(session) && model.CurrentBatch?.WriteTime == first
+            && model.DisplayedGroups.Select(group => group.Date).SequenceEqual(
+                new[] { third, second, first }.Select(time => DateOnly.FromDateTime(time.LocalDateTime))),
+            "Incremental writes preserve the legacy batch and all dates without opening Viewer between runs");
+        Check(HMoeDbStore.LoadAllPosts(path).OrderBy(post => post.Id)
+            .Select(post => post.WriteTime).SequenceEqual([first, second, third]),
+            "Earlier acquisition times remain unchanged in SQLite");
+        model.SearchText = "Test 1";
+        Check(model.DisplayedGroups is [{ Items.Count: 1 }] && model.DisplayedItems.Single().DisplayIndex is 0,
+            "Search drops empty headers without counting them as posts");
+        model.DisplayedItems.Single().IsSelected = false;
+        Check(await model.SaveAsync() && HMoeDbStore.LoadNewPosts(path).Single(post => post.Id is 1).IsSelected is PostSelectionState.Unselected,
+            "Older group saves against its actual database write time");
+        model.SearchText = "";
+        HMoeDbStore.SavePosts(path, [TestStore.CreatePost(4)], new(third.AddMinutes(1), true));
+        await model.LoadAsync();
+        Check(model.DisplayedGroups is [{ Items.Count: 2 }, { Items.Count: 1 }, { Items.Count: 1 }]
+            && model.DisplayedItems.Select(item => item.Post.Id).SequenceEqual([3, 4, 2, 1]),
+            "Same-day additions share a header and retain publication order");
+        var metadata = File.ReadAllText(session);
+        HMoeDbStore.SavePosts(path, [], new(third.AddHours(1), false));
+        Check(File.ReadAllText(session) == metadata, "Empty crawl does not reset the session");
+        var next = third.AddMinutes(1).AddTicks(1);
+        HMoeDbStore.SavePosts(path, [TestStore.CreatePost(5)], new(next, false));
+        await model.LoadAsync();
+        Check(model.CurrentBatch?.WriteTime == next && model.DisplayedItems.Single().Post.Id is 5,
+            "Full session excludes earlier writes even within the same second");
+        File.WriteAllText(session, metadata);
+        Check(HMoeDbStore.LoadNewPosts(path).Single().Id is 5, "Stale metadata cannot reopen an older session");
+        File.WriteAllText(session, $$"""{"FirstWriteTime":"{{first.AddHours(-1):O}}","LastWriteTime":"{{next:O}}"}""");
+        Check(HMoeDbStore.LoadNewPosts(path).Single().Id is 5, "Missing session start cannot include unrelated dates");
+        File.WriteAllText(session, "{");
+        Check(HMoeDbStore.LoadNewPosts(path).Single().Id is 5, "Damaged metadata falls back to one precise batch");
+        File.Delete(session);
+        Check(HMoeDbStore.LoadNewPosts(path).Single().Id is 5 && !File.Exists(session),
+            "Opening a legacy database does not write a sidecar");
+    }
+    finally
+    {
+        directory.Delete(recursive: true);
+    }
+}
+
 sealed class TestStore : IPostRepository, ISelectionHistoryStore, IArticleReviewService, IClientDownloadService
 {
     public Task Appending { get; set; } = Task.CompletedTask;
@@ -168,20 +229,46 @@ sealed class TestStore : IPostRepository, ISelectionHistoryStore, IArticleReview
         return model;
     }
 
-    public Task<IReadOnlyList<Post>> LoadLatestAsync(string databasePath)
+    public Task<IReadOnlyList<Post>> LoadLatestAsync(string databasePath) =>
+        Task.FromResult<IReadOnlyList<Post>>([CreatePost(1)]);
+
+    public static Post CreatePost(int id)
     {
         var url = new Uri("https://example.invalid/");
-        return Task.FromResult<IReadOnlyList<Post>>([new()
+        return new()
         {
-            Id = 1, Title = "Test", Url = url, Slug = "", CommentsCount = 0, Type = "", IsSelected = PostSelectionState.Selected,
+            Id = id,
+            Title = $"Test {id}",
+            Url = url,
+            Slug = "",
+            CommentsCount = 0,
+            Type = "",
+            IsSelected = PostSelectionState.Selected,
             Thumbnail = new() { Id = "", Width = "", Height = "", Url = url, Visible = false },
             Author = new()
             {
-                Id = 1, Uid = "", Name = "", Url = url, AvatarUrl = url, Des = "", CommentsCount = 0, PostsCount = 0,
-                Point = 0, Medals = [], FollowersCount = 0, FansCount = 0, Role = new() { Color = "", Name = "" }
+                Id = 1,
+                Uid = "",
+                Name = "",
+                Url = url,
+                AvatarUrl = url,
+                Des = "",
+                CommentsCount = 0,
+                PostsCount = 0,
+                Point = 0,
+                Medals = [],
+                FollowersCount = 0,
+                FansCount = 0,
+                Role = new() { Color = "", Name = "" }
             },
-            Cats = [], Tags = [], Excerpt = "", Content = "", Date = default, ModifiedDate = default, Views = 0
-        }]);
+            Cats = [],
+            Tags = [],
+            Excerpt = "",
+            Content = "",
+            Date = DateTimeOffset.UnixEpoch.AddDays(-id),
+            ModifiedDate = default,
+            Views = 0
+        };
     }
 
     public Task SaveAsync(string databasePath, IReadOnlyList<PostSelection> selections)

@@ -20,16 +20,7 @@ public static partial class HMoeDbStore
             return;
         connection.RunInTransaction(() =>
         {
-            if (options.ContinueLatestBatch && connection.Table<PostRow>().OrderByDescending(row => row.WriteTimeUnixTimeSeconds).FirstOrDefault() is { } latest)
-            {
-                var seconds = latest.WriteTimeUnixTimeSeconds;
-                foreach (var row in connection.Table<PostRow>().Where(row => row.WriteTimeUnixTimeSeconds == seconds))
-                {
-                    row.WriteTime = TextTime(options.WriteTime);
-                    row.WriteTimeUnixTimeSeconds = options.WriteTime.ToUnixTimeSeconds();
-                    _ = connection.Update(row, typeof(PostRow));
-                }
-            }
+            var previous = options.ContinueLatestBatch ? ReadSession(connection, databasePath) : null;
             foreach (var post in batch)
             {
                 var author = post.Author;
@@ -89,6 +80,7 @@ public static partial class HMoeDbStore
                 foreach (var category in post.Cats.DistinctBy(category => category.Id))
                     _ = connection.Insert(new CategoryPostRow { PostId = post.Id, DbCatsId = category.Id }, typeof(CategoryPostRow));
             }
+            WriteSession(databasePath, new(previous?.FirstWriteTime ?? options.WriteTime, options.WriteTime));
         });
     }
 

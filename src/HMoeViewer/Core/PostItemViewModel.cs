@@ -10,6 +10,8 @@ public sealed partial class PostItemViewModel(HMoeData.Models.Post post) : Obser
 {
     public HMoeData.Models.Post Post { get; } = post;
 
+    public DateOnly FetchDate { get; } = DateOnly.FromDateTime(post.WriteTime.LocalDateTime);
+
     /// <summary>Zero-based position in the current filtered display; never persisted.</summary>
     [ObservableProperty]
     public partial int DisplayIndex { get; set; }

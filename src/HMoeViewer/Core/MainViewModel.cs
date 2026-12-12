@@ -53,6 +53,9 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
 
     public AdvancedObservableCollection<PostItemViewModel> DisplayedItems { get; } = [];
 
+    [ObservableProperty]
+    public partial IReadOnlyList<PostDateGroup> DisplayedGroups { get; private set; } = [];
+
     public int AllCount => _allItems.Count;
 
     public bool IsBusy => IsLoading || IsSaving || IsRecordingHistory;
@@ -115,7 +118,8 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
             if (CanSave() && !await SaveAsync())
                 return;
             var posts = await repository.LoadLatestAsync(path);
-            SelectionBatch? batch = posts.Count is 0 ? null : new(path, posts[0].WriteTime);
+            // Incremental writes keep the session's original history and article cache.
+            SelectionBatch? batch = posts.Count is 0 ? null : new(path, posts.Min(post => post.WriteTime));
             var changes = batch is { } loadedBatch ? await history.ReadAsync(loadedBatch) : [];
             var acceptances = new Dictionary<int, PostResult?>();
             if (Articles is not null && batch is { } articleBatch)
@@ -134,7 +138,7 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
                     if (change.AfterReviewStage is { } stage)
                         reviewStages[change.PostId] = stage;
             var imageDirectory = Path.Combine(Path.GetDirectoryName(path)!, "img");
-            var items = posts.OrderByDescending(p => p.Date).Select(p =>
+            var items = posts.Select(p =>
             {
                 p.LocalThumbnailPath = Path.Combine(imageDirectory, p.ThumbnailFileName);
                 if (currentSelections?.TryGetValue(p.Id, out var state) is true)
@@ -145,7 +149,7 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
                     ReviewStage = reviewStages.GetValueOrDefault(p.Id),
                     HasCachedBody = Articles is not null && batch is { } bodyBatch && Articles.IsBodyCached(bodyBatch, p.Id)
                 };
-            }).ToList();
+            }).OrderByDescending(item => item.FetchDate).ThenByDescending(item => item.Post.Date).ToList();
             // Even a refresh of the same batch replaces the items held by queued commands.
             _batchLifetime.Cancel();
             _batchLifetime.Dispose();
@@ -333,6 +337,8 @@ public partial class MainViewModel(IPostRepository repository, ISelectionHistory
         var displayIndex = 0;
         foreach (var item in DisplayedItems)
             item.DisplayIndex = displayIndex++;
+        DisplayedGroups = [.. DisplayedItems.GroupBy(item => item.FetchDate)
+            .Select(group => new PostDateGroup(group.Key, [.. group]))];
         OnPropertyChanged(nameof(MatchCount));
         RemoveCommand.NotifyCanExecuteChanged();
         SelectPostCommand.NotifyCanExecuteChanged();

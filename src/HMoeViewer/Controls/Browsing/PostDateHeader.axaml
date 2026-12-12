@@ -1,0 +1,29 @@
+<UserControl
+    x:Class="HMoeViewer.Controls.Browsing.PostDateHeader"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:core="using:HMoeViewer.Core"
+    x:DataType="core:PostDateGroup">
+    <Grid
+        Margin="4,10,4,8"
+        ColumnDefinitions="Auto,Auto,*"
+        ColumnSpacing="{StaticResource SpacingMedium}">
+        <TextBlock
+            VerticalAlignment="Center"
+            FontSize="16"
+            FontWeight="SemiBold"
+            Text="{Binding Date, StringFormat='{}{0:yyyy年M月d日} 获取'}" />
+        <TextBlock
+            Grid.Column="1"
+            VerticalAlignment="Center"
+            Opacity="0.65"
+            Text="{Binding Items.Count, StringFormat='{}{0} 项'}" />
+        <Border
+            Grid.Column="2"
+            Height="1"
+            Margin="4,0,0,0"
+            VerticalAlignment="Center"
+            Background="{Binding $parent[UserControl].Foreground}"
+            Opacity="0.16" />
+    </Grid>
+</UserControl>

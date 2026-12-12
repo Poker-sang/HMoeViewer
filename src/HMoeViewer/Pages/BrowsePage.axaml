@@ -48,7 +48,8 @@
                     VerticalAlignment="Center"
                     VerticalContentAlignment="Center"
                     PlaceholderText="搜索标题、作者、正文、摘要、分类…"
-                    Text="{Binding SearchText}">
+                    Text="{Binding SearchText}"
+                    TextChanging="SearchTextChanging">
                     <TextBox.InnerLeftContent>
                         <icons:SymbolIcon Margin="8,0,4,0" Symbol="Search" />
                     </TextBox.InnerLeftContent>
@@ -116,8 +117,8 @@
                 Text="{Binding ModeHint}" />
         </StackPanel>
         <Panel>
-            <views:PostGridView IsVisible="{Binding IsCardLayout}" />
-            <views:DownloadListView IsVisible="{Binding IsDownloadListLayout}" />
+            <views:PostGridView x:Name="Cards" IsVisible="{Binding IsCardLayout}" />
+            <views:DownloadListView x:Name="Downloads" IsVisible="{Binding IsDownloadListLayout}" />
             <TextBlock
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
